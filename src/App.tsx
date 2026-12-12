@@ -21,6 +21,16 @@ import { PageCard } from './components/PageCard';
 import { WorkspaceToolbar } from './components/WorkspaceToolbar';
 import { ExportSidebar } from './components/ExportSidebar';
 import { PagePreviewModal } from './components/PagePreviewModal';
+import { InfoSections } from './components/InfoSections';
+import { Footer } from './components/Footer';
+import { AboutPage } from './components/pages/AboutPage';
+import { ContactPage } from './components/pages/ContactPage';
+import {
+  DisclaimerPage,
+  PrivacyPolicyPage,
+  TermsPage,
+} from './components/pages/LegalPages';
+import type { AppPage } from './types/navigation';
 import type {
   ExportMode,
   LoadErrorItem,
@@ -42,6 +52,20 @@ import {
 
 const MAX_UNDO = 30;
 
+function parseHashRoute(): { page: AppPage; sectionId?: string } {
+  if (typeof window === 'undefined') return { page: 'home' };
+  const raw = window.location.hash.replace(/^#\/?/, '').toLowerCase();
+  if (raw === 'about') return { page: 'about' };
+  if (raw === 'contact') return { page: 'contact' };
+  if (raw === 'privacy') return { page: 'privacy' };
+  if (raw === 'terms') return { page: 'terms' };
+  if (raw === 'disclaimer') return { page: 'disclaimer' };
+  if (raw === 'how-it-works' || raw === 'faq') {
+    return { page: 'home', sectionId: raw };
+  }
+  return { page: 'home' };
+}
+
 export default function App() {
   // Theme state synced to <html class="dark">
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -62,6 +86,59 @@ export default function App() {
     }
     localStorage.setItem('foliopdf-theme', theme);
   }, [theme]);
+
+  // Hash-based SPA navigation (GitHub Pages compatible)
+  const [currentPage, setCurrentPage] = useState<AppPage>(
+    () => parseHashRoute().page
+  );
+
+  const navigate = useCallback((page: AppPage, sectionId?: string) => {
+    setCurrentPage(page);
+    const targetHash = sectionId ? `#${sectionId}` : `#${page}`;
+    if (typeof window !== 'undefined' && window.location.hash !== targetHash) {
+      window.history.pushState(null, '', targetHash);
+    }
+
+    if (sectionId) {
+      requestAnimationFrame(() => {
+        setTimeout(() => {
+          const el = document.getElementById(sectionId);
+          if (el) {
+            el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
+        }, 40);
+      });
+    } else {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, []);
+
+  useEffect(() => {
+    const initial = parseHashRoute();
+    if (initial.sectionId) {
+      setTimeout(() => {
+        document
+          .getElementById(initial.sectionId!)
+          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 60);
+    }
+
+    const handleHashChange = () => {
+      const { page, sectionId } = parseHashRoute();
+      setCurrentPage(page);
+      if (sectionId) {
+        setTimeout(() => {
+          document
+            .getElementById(sectionId)
+            ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 40);
+      } else {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    };
+    window.addEventListener('hashchange', handleHashChange);
+    return () => window.removeEventListener('hashchange', handleHashChange);
+  }, []);
 
   // Core workspace state
   const [sources, setSources] = useState<Map<string, SourcePdf>>(() => new Map());
@@ -636,10 +713,10 @@ export default function App() {
         onToggleTheme={() =>
           setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))
         }
-        sourceCount={sources.size}
+        currentPage={currentPage}
+        onNavigate={navigate}
         pageCount={pages.length}
         onAddFilesClick={() => fileInputRef.current?.click()}
-        onResetWorkspace={handleResetWorkspace}
       />
 
       <main className="flex-1 w-full max-w-[1600px] mx-auto px-4 sm:px-6 py-5">
@@ -692,37 +769,53 @@ export default function App() {
           </div>
         )}
 
-        {pages.length === 0 ? (
-          <DropZone
-            onFilesDropped={(files) => void processIncomingFiles(files)}
-            onSelectClick={() => fileInputRef.current?.click()}
-            isLoading={isLoadingFiles}
-            loadingProgress={loadingProgress}
+        {currentPage === 'about' ? (
+          <AboutPage
+            onBackToTool={() => navigate('home')}
+            onNavigate={(page) => navigate(page)}
           />
+        ) : currentPage === 'contact' ? (
+          <ContactPage onBackToTool={() => navigate('home')} />
+        ) : currentPage === 'privacy' ? (
+          <PrivacyPolicyPage onBackToTool={() => navigate('home')} />
+        ) : currentPage === 'terms' ? (
+          <TermsPage onBackToTool={() => navigate('home')} />
+        ) : currentPage === 'disclaimer' ? (
+          <DisclaimerPage onBackToTool={() => navigate('home')} />
         ) : (
-          <div className="flex flex-col lg:flex-row gap-6 items-start">
-            {/* Left Main Workspace */}
-            <div className="flex-1 min-w-0 w-full space-y-4">
-              <WorkspaceToolbar
-                totalPages={pages.length}
-                selectedCount={selectedCount}
-                canUndo={history.length > 0}
-                zoom={zoom}
-                rangeInput={rangeInput}
-                rangeResult={rangeResult}
-                onUndo={handleUndo}
-                onSelectAll={handleSelectAll}
-                onDeselectAll={handleDeselectAll}
-                onSelectOdd={handleSelectOdd}
-                onSelectEven={handleSelectEven}
-                onInvertSelection={handleInvertSelection}
-                onBulkRotate={handleBulkRotate}
-                onDeleteSelected={handleDeleteSelected}
-                onZoomChange={setZoom}
-                onRangeInputChange={setRangeInput}
-                onApplyRangeSelect={handleApplyRangeSelect}
-                onKeepOnlyRange={handleKeepOnlyRange}
+          <>
+            {pages.length === 0 ? (
+              <DropZone
+                onFilesDropped={(files) => void processIncomingFiles(files)}
+                onSelectClick={() => fileInputRef.current?.click()}
+                isLoading={isLoadingFiles}
+                loadingProgress={loadingProgress}
               />
+            ) : (
+              <div className="flex flex-col lg:flex-row gap-6 items-start">
+                {/* Left Main Workspace */}
+                <div className="flex-1 min-w-0 w-full space-y-4">
+                  <WorkspaceToolbar
+                    totalPages={pages.length}
+                    selectedCount={selectedCount}
+                    canUndo={history.length > 0}
+                    zoom={zoom}
+                    rangeInput={rangeInput}
+                    rangeResult={rangeResult}
+                    onUndo={handleUndo}
+                    onSelectAll={handleSelectAll}
+                    onDeselectAll={handleDeselectAll}
+                    onSelectOdd={handleSelectOdd}
+                    onSelectEven={handleSelectEven}
+                    onInvertSelection={handleInvertSelection}
+                    onBulkRotate={handleBulkRotate}
+                    onDeleteSelected={handleDeleteSelected}
+                    onZoomChange={setZoom}
+                    onRangeInputChange={setRangeInput}
+                    onApplyRangeSelect={handleApplyRangeSelect}
+                    onKeepOnlyRange={handleKeepOnlyRange}
+                    onResetWorkspace={handleResetWorkspace}
+                  />
 
               {/* Inline File Loading Indicator when appending PDFs */}
               {isLoadingFiles && loadingProgress && (
@@ -838,11 +931,17 @@ export default function App() {
               estimatedBytes={estimatedBytes}
               isExporting={isExporting}
               exportProgress={exportProgress}
-              onExport={() => void handleExport()}
-            />
-          </div>
+                  onExport={() => void handleExport()}
+                />
+              </div>
+            )}
+
+            <InfoSections />
+          </>
         )}
       </main>
+
+      <Footer onNavigate={navigate} />
 
       {/* Global File Drop Overlay when Workspace is Populated */}
       {isExternalFileDrag && (

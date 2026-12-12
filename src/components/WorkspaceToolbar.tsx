@@ -6,6 +6,7 @@ import {
   Square,
   Trash2,
   Undo2,
+  XCircle,
 } from 'lucide-react';
 import type { RangeParseResult, ZoomLevel } from '../types/pdf';
 
@@ -28,6 +29,7 @@ interface WorkspaceToolbarProps {
   onRangeInputChange: (value: string) => void;
   onApplyRangeSelect: () => void;
   onKeepOnlyRange: () => void;
+  onResetWorkspace: () => void;
 }
 
 export function WorkspaceToolbar({
@@ -49,6 +51,7 @@ export function WorkspaceToolbar({
   onRangeInputChange,
   onApplyRangeSelect,
   onKeepOnlyRange,
+  onResetWorkspace,
 }: WorkspaceToolbarProps) {
   const hasSelection = selectedCount > 0;
   const hasValidRange = !rangeResult.error && rangeResult.indices.length > 0;
@@ -158,6 +161,16 @@ export function WorkspaceToolbar({
           >
             <Undo2 className="w-3.5 h-3.5" />
             <span>Undo</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onResetWorkspace}
+            title="Clear all PDFs and start over"
+            className="h-8 px-2.5 inline-flex items-center gap-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 dark:hover:bg-rose-950/50 dark:hover:text-rose-300 dark:hover:border-rose-900/70 transition-colors whitespace-nowrap"
+          >
+            <XCircle className="w-3.5 h-3.5" />
+            <span>Reset</span>
           </button>
 
           {/* Zoom Segmented Control */}
