@@ -26,6 +26,33 @@ export default defineConfig(() => {
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
           }
+
+          // Adapt robots.txt and sitemap.xml URL automatically when built on GitHub Actions or custom SITE_URL
+          const defaultOrigin =
+            'https://ais-pre-hrv77blrqv5bsezcp2izpc-878276010101.asia-southeast1.run.app';
+          let siteBaseUrl = process.env.SITE_URL?.replace(/\/+$/, '');
+          if (!siteBaseUrl && process.env.GITHUB_REPOSITORY) {
+            const [owner, repo] = process.env.GITHUB_REPOSITORY.split('/');
+            if (owner && repo) {
+              siteBaseUrl =
+                repo.toLowerCase() === `${owner.toLowerCase()}.github.io`
+                  ? `https://${owner}.github.io`
+                  : `https://${owner}.github.io/${repo}`;
+            }
+          }
+          if (siteBaseUrl && fs.existsSync(distDir)) {
+            for (const file of ['robots.txt', 'sitemap.xml']) {
+              const target = path.join(distDir, file);
+              if (fs.existsSync(target)) {
+                const content = fs.readFileSync(target, 'utf8');
+                fs.writeFileSync(
+                  target,
+                  content.replaceAll(defaultOrigin, siteBaseUrl),
+                  'utf8'
+                );
+              }
+            }
+          }
         },
       },
     ],

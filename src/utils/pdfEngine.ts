@@ -1,5 +1,5 @@
-import * as pdfjsLib from 'pdfjs-dist';
-import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
+import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib';
 import JSZip from 'jszip';
 import type {
@@ -12,6 +12,78 @@ import type {
 } from '../types/pdf';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+
+function stripLeadingBytesBeforePdfHeader(bytes: Uint8Array): Uint8Array {
+  const limit = Math.min(bytes.byteLength, 1024);
+  // Look for "%PDF-" (0x25, 0x50, 0x44, 0x46, 0x2D)
+  for (let i = 0; i <= limit - 5; i++) {
+    if (
+      bytes[i] === 0x25 &&
+      bytes[i + 1] === 0x50 &&
+      bytes[i + 2] === 0x44 &&
+      bytes[i + 3] === 0x46 &&
+      bytes[i + 4] === 0x2d
+    ) {
+      return i === 0 ? bytes : bytes.slice(i);
+    }
+  }
+  return bytes;
+}
+
+async function openPdfJsWithFallback(bytes: Uint8Array): Promise<{
+  loadingTask: pdfjsLib.PDFDocumentLoadingTask;
+  pdfDoc: pdfjsLib.PDFDocumentProxy;
+}> {
+  const createTask = (disableWorkerRendering = false) =>
+    pdfjsLib.getDocument({
+      data: bytes.slice(), // Pass a copy so worker transfer never detaches our master Uint8Array
+      verbosity: 0,
+      disableWorkerRendering,
+    });
+
+  let loadingTask = createTask(false);
+  try {
+    const pdfDoc = await loadingTask.promise;
+    return { loadingTask, pdfDoc };
+  } catch (err) {
+    const errName =
+      err && typeof err === 'object' && 'name' in err ? String(err.name) : '';
+    const errMsg = err instanceof Error ? err.message : String(err);
+
+    // Never swallow real password or invalid PDF errors as worker issues
+    if (
+      errName === 'PasswordException' ||
+      errName === 'InvalidPDFException' ||
+      errMsg.toLowerCase().includes('password') ||
+      errMsg.toLowerCase().includes('invalid pdf')
+    ) {
+      throw err;
+    }
+
+    // Fallback: register legacy worker directly on globalThis for environments that block module workers
+    try {
+      await loadingTask.destroy();
+    } catch {
+      // Ignore cleanup error
+    }
+
+    const globalScope = globalThis as Record<string, unknown>;
+    if (!globalScope.pdfjsWorker) {
+      const workerMod = await import('pdfjs-dist/legacy/build/pdf.worker.min.mjs');
+      globalScope.pdfjsWorker = workerMod;
+      if (workerMod?.WorkerMessageHandler) {
+        Object.defineProperty(pdfjsLib.PDFWorker, '_setupFakeWorkerGlobal', {
+          value: Promise.resolve(workerMod.WorkerMessageHandler),
+          configurable: true,
+        });
+      }
+    }
+
+    loadingTask = createTask(true);
+    const pdfDoc = await loadingTask.promise;
+    return { loadingTask, pdfDoc };
+  }
+}
 
 export const SOURCE_COLORS = [
   '#4F46E5', // Indigo
@@ -108,11 +180,11 @@ export async function loadPdfFile(
     };
   }
 
-  let bytes: Uint8Array;
+  let rawBytes: Uint8Array;
   try {
     const buffer = await file.arrayBuffer();
-    bytes = new Uint8Array(buffer);
-    if (bytes.byteLength < 5) {
+    rawBytes = new Uint8Array(buffer);
+    if (rawBytes.byteLength < 5) {
       throw new Error('Empty or truncated PDF file.');
     }
   } catch {
@@ -126,41 +198,14 @@ export async function loadPdfFile(
     };
   }
 
-  // Verify with pdf-lib first to catch encrypted/corrupted PDFs early
-  try {
-    await PDFDocument.load(bytes, { ignoreEncryption: false });
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    const lower = msg.toLowerCase();
-    if (lower.includes('encrypt') || lower.includes('password')) {
-      return {
-        error: {
-          id: createId('err'),
-          fileName: file.name,
-          reason: 'password',
-          message:
-            'This PDF is password-protected or encrypted. Remove the password before importing.',
-        },
-      };
-    }
-    return {
-      error: {
-        id: createId('err'),
-        fileName: file.name,
-        reason: 'corrupted',
-        message: 'This file appears to be corrupted or is not a valid PDF document.',
-      },
-    };
-  }
+  const bytes = stripLeadingBytesBeforePdfHeader(rawBytes);
 
   let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
   let pdfDoc: pdfjsLib.PDFDocumentProxy | null = null;
   try {
-    loadingTask = pdfjsLib.getDocument({
-      data: bytes.slice(), // Pass a copy so PDF.js worker transfer doesn't detach our master Uint8Array
-      verbosity: 0,
-    });
-    pdfDoc = await loadingTask.promise;
+    const opened = await openPdfJsWithFallback(bytes);
+    loadingTask = opened.loadingTask;
+    pdfDoc = opened.pdfDoc;
 
     const totalPages = pdfDoc.numPages;
     if (totalPages === 0) {
@@ -170,6 +215,37 @@ export async function loadPdfFile(
           fileName: file.name,
           reason: 'corrupted',
           message: 'This PDF contains zero pages.',
+        },
+      };
+    }
+
+    // Verify pdf-lib compatibility (catches owner-encrypted PDFs that disallow editing)
+    try {
+      await PDFDocument.load(bytes, {
+        ignoreEncryption: false,
+        updateMetadata: false,
+      });
+    } catch (libErr) {
+      const libMsg = libErr instanceof Error ? libErr.message : String(libErr);
+      const lower = libMsg.toLowerCase();
+      if (lower.includes('encrypt') || lower.includes('password')) {
+        return {
+          error: {
+            id: createId('err'),
+            fileName: file.name,
+            reason: 'password',
+            message:
+              'This PDF is password-protected or has encryption restrictions enabled. Please unlock it before importing.',
+          },
+        };
+      }
+      console.error('[FolioPDF] pdf-lib load error:', libErr);
+      return {
+        error: {
+          id: createId('err'),
+          fileName: file.name,
+          reason: 'corrupted',
+          message: `Could not load PDF structure (${libMsg}).`,
         },
       };
     }
@@ -200,6 +276,7 @@ export async function loadPdfFile(
 
       const renderTask = page.render({
         canvas: offscreenCanvas,
+        canvasContext: ctx ?? undefined,
         viewport,
       });
       await renderTask.promise;
@@ -234,7 +311,8 @@ export async function loadPdfFile(
 
     return { source, pages };
   } catch (err) {
-    const errName = err && typeof err === 'object' && 'name' in err ? String(err.name) : '';
+    const errName =
+      err && typeof err === 'object' && 'name' in err ? String(err.name) : '';
     const errMsg = err instanceof Error ? err.message : String(err);
     if (
       errName === 'PasswordException' ||
@@ -251,12 +329,16 @@ export async function loadPdfFile(
       };
     }
 
+    console.error('[FolioPDF] PDF parse error:', err);
     return {
       error: {
         id: createId('err'),
         fileName: file.name,
         reason: 'corrupted',
-        message: 'Unable to parse this PDF. The file may be damaged or unsupported.',
+        message:
+          errMsg && errMsg.length < 140
+            ? `Unable to parse this PDF: ${errMsg}`
+            : 'Unable to parse this PDF. The file may be damaged or unsupported.',
       },
     };
   } finally {
